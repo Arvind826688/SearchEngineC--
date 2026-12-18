@@ -1,9 +1,9 @@
-CXX = g++
-CXXFLAGS = -std=c++17 -Wall
-LIBS = -lpthread  # Required for Crow web framework (if using it for web interface)
+CXX ?= g++
+CXXFLAGS ?= -std=c++17 -Wall -Wextra -O2
+LIBS = -lpthread
 
-# Target executable names
-TARGET = search_engine web_server
+# Target executables
+TARGETS = search_engine web_server
 
 # Source files
 SRC = src/main.cpp src/search_engine.cpp src/indexer.cpp src/utils.cpp
@@ -13,27 +13,35 @@ WEB_SRC = src/web_server.cpp src/search_engine.cpp src/indexer.cpp src/utils.cpp
 OBJ = $(SRC:.cpp=.o)
 WEB_OBJ = $(WEB_SRC:.cpp=.o)
 
-# Include paths (modify if Crow is installed in a specific directory)
-INCLUDE = -I./include -I/path/to/crow/include  # Update this to point to Crow's include directory
+# Crow include path for the web_server target. Override with e.g.:
+#   make web_server CROW_INCLUDE=-I/opt/crow/include
+CROW_INCLUDE ?= -I$(HOME)/.local/include
 
-# Default rule to build both search_engine and web_server
-all: $(TARGET)
+INCLUDE = -Iinclude $(CROW_INCLUDE)
 
-# Rule to build the search engine executable
+# Build both executables by default
+all: $(TARGETS)
+
+# CLI search engine (no external dependencies)
 search_engine: $(OBJ)
-	$(CXX) $(CXXFLAGS) $(INCLUDE) -o $@ $^
+	$(CXX) $(CXXFLAGS) -o $@ $^
 
-# Rule to build the web server executable (only if using a web interface)
+# Crow-based web server (requires Crow headers at CROW_INCLUDE)
 web_server: $(WEB_OBJ)
 	$(CXX) $(CXXFLAGS) $(INCLUDE) $(LIBS) -o $@ $^
 
-# Rule to compile individual .cpp files into .o files
+# Compile individual .cpp files into .o files (with dependency tracking)
 %.o: %.cpp
-	$(CXX) $(CXXFLAGS) $(INCLUDE) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDE) -MMD -MP -c $< -o $@
 
-# Clean rule to remove object files and executables
+-include $(OBJ:.o=.d) $(WEB_OBJ:.o=.d)
+
+# Build and run the engine test suite
+test: search_engine
+	bash run_tests.sh
+
 clean:
-	rm -f $(OBJ) $(WEB_OBJ) $(TARGET)
+	rm -f $(OBJ) $(WEB_OBJ) $(TARGETS) src/*.d test_engine
+	rm -rf data
 
-# Phony target to ensure `clean` is always executed
-.PHONY: all clean
+.PHONY: all test clean
