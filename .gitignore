@@ -1,0 +1,9 @@
+# build artifacts
+*.o
+*.d
+search_engine
+web_server
+test_engine
+
+# sample/scratch data used during test runs
+data/
