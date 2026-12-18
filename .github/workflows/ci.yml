@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Build & Test (g++, C++17)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show compiler version
+        run: g++ --version
+
+      - name: Build CLI search engine
+        run: make search_engine
+
+      - name: Run engine unit tests + CLI smoke tests
+        run: bash run_tests.sh
+
+      - name: Fetch Crow (pinned tag)
+        run: |
+          ok=""
+          for tag in v1.2.1 v1.2.0 v1.1.0 "v1.0+5" v1.0; do
+            if git clone --depth 1 --branch "$tag" https://github.com/CrowCpp/Crow crow; then
+              echo "Using Crow $tag"
+              ok=1
+              break
+            fi
+          done
+          test -n "$ok" && test -d crow/include
+
+      - name: Build web server (Crow)
+        run: make web_server CROW_INCLUDE=-Icrow/include
+
+      - name: Smoke test web server
+        run: |
+          mkdir -p data
+          printf 'the quick brown fox jumps over the lazy dog' > data/a.txt
+          ./web_server > web.log 2>&1 &
+          pid=$!
+          sleep 4
+          body=$(curl -s 'http://localhost:8080/search?q=quick+fox')
+          echo "$body"
+          echo "$body" | grep -q 'a.txt'
+          code=$(curl -s -o /dev/null -w '%{http_code}' 'http://localhost:8080/search')
+          [ "$code" = "400" ]
+          kill $pid
+          rm -rf data
