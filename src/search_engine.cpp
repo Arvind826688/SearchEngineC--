@@ -1,90 +1,146 @@
 #include "search_engine.h"
-#include "indexer.h"
-#include <cmath>
+
 #include <algorithm>
-#include <iostream>
+#include <cctype>
+#include <cmath>
 
-// Constructor
-SearchEngine::SearchEngine() {}
+#include "indexer.h"
 
-// Destructor
-SearchEngine::~SearchEngine() {}
+namespace {
 
-// Index the documents and build the inverted index and IDF scores
+std::string trim(const std::string& s) {
+    const auto begin = s.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) return "";
+    const auto end = s.find_last_not_of(" \t\r\n");
+    return s.substr(begin, end - begin + 1);
+}
+
+std::string toLower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+}  // namespace
+
+// Index documents with generated default names ("docN.txt").
 void SearchEngine::indexDocuments(const std::vector<std::string>& docs) {
-    documents = docs;
-    buildInvertedIndex(docs);
+    std::vector<std::string> names;
+    names.reserve(docs.size());
+    for (std::size_t i = 0; i < docs.size(); ++i) {
+        names.push_back("doc" + std::to_string(i) + ".txt");
+    }
+    indexDocuments(names, docs);
+}
 
-    // Calculate IDF scores for all terms
+// Index documents keeping their real names.
+void SearchEngine::indexDocuments(const std::vector<std::string>& names,
+                                  const std::vector<std::string>& contents) {
+    documentNames = names;
+    documents = contents;
+    buildInvertedIndex();
+    buildTermFrequencies();
+    buildLoweredDocuments();
+
+    // Precompute the IDF score of every indexed term.
     for (const auto& entry : invertedIndex) {
         idfScores[entry.first] = calculateIDF(entry.first);
     }
 }
 
-// Build the inverted index from the documents
-void SearchEngine::buildInvertedIndex(const std::vector<std::string>& docs) {
+void SearchEngine::buildInvertedIndex() {
     Indexer indexer;
-    invertedIndex = indexer.createInvertedIndex(docs);
+    invertedIndex = indexer.createInvertedIndex(documents);
 }
 
-// Calculate TF (Term Frequency) for a term in a specific document
-double SearchEngine::calculateTF(const std::string& term, const std::string& document) {
+void SearchEngine::buildTermFrequencies() {
     Indexer indexer;
-    std::vector<std::string> tokens = indexer.tokenize(document);
-
-    int termCount = std::count(tokens.begin(), tokens.end(), term);
-    return static_cast<double>(termCount) / tokens.size();  // Normalize by document length
-}
-
-// Calculate IDF (Inverse Document Frequency) for a term across all documents
-double SearchEngine::calculateIDF(const std::string& term) {
-    int docCount = documents.size();
-    int docsWithTerm = invertedIndex[term].size();
-    return log(static_cast<double>(docCount) / (1 + docsWithTerm));  // IDF formula
-}
-
-// Perform a search and return ranked documents using TF-IDF or phrase search
-std::vector<std::pair<std::string, double>> SearchEngine::search(const std::string& query) {
-    // Check if the query is a phrase (enclosed in double quotes)
-    if (query.find("\"") != std::string::npos) {  
-        std::string phrase = query.substr(1, query.length() - 2);  // Extract the phrase (strip quotes)
-        std::vector<std::pair<std::string, double>> results;
-        
-        // Search for the phrase in each document
-        for (int docId = 0; docId < documents.size(); ++docId) {
-            if (documents[docId].find(phrase) != std::string::npos) {  // Exact phrase match
-                results.push_back({"doc" + std::to_string(docId) + ".txt", 1.0});  // Placeholder score for phrase match
+    termFrequencies.clear();
+    termFrequencies.reserve(documents.size());
+    for (const auto& doc : documents) {
+        const auto tokens = indexer.tokenize(doc);
+        std::unordered_map<std::string, double> tf;
+        if (!tokens.empty()) {
+            for (const auto& token : tokens) {
+                tf[token] += 1.0;
+            }
+            for (auto& [term, count] : tf) {
+                count /= static_cast<double>(tokens.size());
             }
         }
+        termFrequencies.push_back(std::move(tf));
+    }
+}
 
-        return results;
-    } else {
-        // Perform word-based search using TF-IDF
-        Indexer indexer;
-        std::vector<std::string> queryTerms = indexer.tokenize(query);
-        std::unordered_map<int, double> docScores;
+void SearchEngine::buildLoweredDocuments() {
+    loweredDocuments.clear();
+    loweredDocuments.reserve(documents.size());
+    for (const auto& doc : documents) {
+        loweredDocuments.push_back(toLower(doc));
+    }
+}
 
-        // Calculate the TF-IDF score for each query term in the documents
-        for (const auto& term : queryTerms) {
-            if (invertedIndex.find(term) != invertedIndex.end()) {
-                for (int docId : invertedIndex[term]) {
-                    double tf = calculateTF(term, documents[docId]);
-                    double idf = idfScores[term];
-                    docScores[docId] += tf * idf;  // Compute TF-IDF score
+// TF for a term in one document, normalized by document length (O(1) lookup).
+double SearchEngine::calculateTF(const std::string& term, int docId) const {
+    if (docId < 0 || static_cast<std::size_t>(docId) >= termFrequencies.size()) {
+        return 0.0;
+    }
+    const auto& tfMap = termFrequencies[static_cast<std::size_t>(docId)];
+    const auto it = tfMap.find(term);
+    return it == tfMap.end() ? 0.0 : it->second;
+}
+
+// Smooth IDF (always positive): ln(1 + N / (1 + df)).
+double SearchEngine::calculateIDF(const std::string& term) const {
+    const double docCount = static_cast<double>(documents.size());
+    const auto it = invertedIndex.find(term);
+    const double docsWithTerm =
+        it == invertedIndex.end() ? 0.0 : static_cast<double>(it->second.size());
+    return std::log(1.0 + docCount / (1.0 + docsWithTerm));
+}
+
+std::vector<std::pair<std::string, double>> SearchEngine::search(
+    const std::string& query) {
+    std::vector<std::pair<std::string, double>> results;
+
+    // Phrase search: a query wrapped in double quotes.
+    const std::string trimmed = trim(query);
+    if (trimmed.size() >= 2 && trimmed.front() == '"' && trimmed.back() == '"') {
+        const std::string phrase = toLower(trimmed.substr(1, trimmed.size() - 2));
+        if (!phrase.empty()) {
+            for (std::size_t docId = 0; docId < loweredDocuments.size(); ++docId) {
+                if (loweredDocuments[docId].find(phrase) != std::string::npos) {
+                    results.emplace_back(documentNames[docId], 1.0);
                 }
             }
         }
-
-        // Sort the documents by their TF-IDF score
-        std::vector<std::pair<std::string, double>> rankedResults;
-        for (const auto& [docId, score] : docScores) {
-            rankedResults.push_back({"doc" + std::to_string(docId) + ".txt", score});
-        }
-
-        std::sort(rankedResults.begin(), rankedResults.end(), [](const auto& a, const auto& b) {
-            return a.second > b.second;  // Sort in descending order of score
-        });
-
-        return rankedResults;
+        return results;
     }
+
+    // Word-based search using TF-IDF.
+    Indexer indexer;
+    const auto queryTerms = indexer.tokenize(query);
+    std::unordered_map<int, double> docScores;
+
+    for (const auto& term : queryTerms) {
+        const auto it = invertedIndex.find(term);
+        if (it == invertedIndex.end()) {
+            continue;  // term is not indexed anywhere
+        }
+        for (const int docId : it->second) {
+            const double tf = calculateTF(term, docId);
+            docScores[docId] += tf * idfScores.at(term);
+        }
+    }
+
+    for (const auto& [docId, score] : docScores) {
+        results.emplace_back(documentNames[static_cast<std::size_t>(docId)], score);
+    }
+
+    std::sort(results.begin(), results.end(),
+              [](const auto& a, const auto& b) {
+                  if (a.second != b.second) return a.second > b.second;
+                  return a.first < b.first;  // deterministic tie-break
+              });
+    return results;
 }
