@@ -2,25 +2,43 @@
 #define SEARCH_ENGINE_H
 
 #include <string>
-#include <vector>
 #include <unordered_map>
+#include <vector>
 
+// Inverted-index TF-IDF search engine over an in-memory document set.
 class SearchEngine {
 public:
-    SearchEngine();
-    ~SearchEngine();
+    SearchEngine() = default;
+    ~SearchEngine() = default;
 
+    // Index documents with generated names ("doc0.txt", "doc1.txt", ...).
     void indexDocuments(const std::vector<std::string>& docs);
-    std::vector<std::pair<std::string, double>> search(const std::string& query); // Modified to return ranked results
+
+    // Index documents keeping their real names (order matches *names*).
+    void indexDocuments(const std::vector<std::string>& names,
+                        const std::vector<std::string>& contents);
+
+    // Ranked search. Word queries are scored with TF-IDF (smooth IDF);
+    // a query wrapped in double quotes is an exact case-insensitive
+    // phrase match (score 1.0). Returns (document name, score) pairs
+    // sorted by descending score (ties broken by document name).
+    std::vector<std::pair<std::string, double>> search(const std::string& query);
 
 private:
-    std::unordered_map<std::string, std::vector<int>> invertedIndex;
-    std::vector<std::string> documents;
-    std::unordered_map<std::string, double> idfScores;  // Store IDF values for terms
+    std::vector<std::string> documentNames;
+    std::vector<std::string> documents;         // raw document text
+    std::vector<std::string> loweredDocuments;  // lowercased text (phrase search)
+    std::vector<std::unordered_map<std::string, double>> termFrequencies;
 
-    void buildInvertedIndex(const std::vector<std::string>& docs);
-    double calculateTF(const std::string& term, const std::string& document);
-    double calculateIDF(const std::string& term);
+    // term -> sorted list of document ids containing the term (deduped)
+    std::unordered_map<std::string, std::vector<int>> invertedIndex;
+    std::unordered_map<std::string, double> idfScores;
+
+    void buildInvertedIndex();
+    void buildTermFrequencies();
+    void buildLoweredDocuments();
+    double calculateTF(const std::string& term, int docId) const;
+    double calculateIDF(const std::string& term) const;
 };
 
 #endif // SEARCH_ENGINE_H
