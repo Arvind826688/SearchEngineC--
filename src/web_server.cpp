@@ -1,39 +1,69 @@
-#include "crow_all.h"
+#include "crow.h"
 #include "search_engine.h"
 #include "utils.h"
+
 #include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+// Escape text before embedding it into HTML output.
+std::string escapeHtml(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out += c;
+        }
+    }
+    return out;
+}
+
+}  // namespace
 
 int main() {
     SearchEngine engine;
 
-    // Load documents from the data folder
+    // Load documents from the data folder, keeping their real file names.
+    std::vector<std::string> names;
     std::vector<std::string> docs;
-    std::vector<std::string> filePaths = Utils::getFilesInDirectory("./data/");
-    for (const auto& filePath : filePaths) {
+    for (const auto& filePath : Utils::getFilesInDirectory("./data/")) {
+        names.push_back(filePath);
         docs.push_back(Utils::readFile(filePath));
     }
-
-    engine.indexDocuments(docs);
+    if (docs.empty()) {
+        std::cerr << "No documents found in ./data/ - nothing to search.\n";
+        return 1;
+    }
+    engine.indexDocuments(names, docs);
 
     crow::SimpleApp app;
 
-    // Define a route for search queries
+    // Search endpoint: GET /search?q=...
     CROW_ROUTE(app, "/search")
         .methods(crow::HTTPMethod::GET)
         ([&engine](const crow::request& req) {
-            auto query_param = req.url_params.get("q");
-            if (!query_param) {
+            const char* queryParam = req.url_params.get("q");
+            if (queryParam == nullptr) {
                 return crow::response(400, "Query parameter 'q' is required");
             }
 
-            std::string query(query_param);
-            auto results = engine.search(query);
+            const std::string query(queryParam);
+            const auto results = engine.search(query);
 
-            // Generate the HTML response
             std::ostringstream html;
-            html << "<html><body><h1>Search Results for \"" << query << "\"</h1><ul>";
+            html << "<html><body><h1>Search Results for \""
+                 << escapeHtml(query) << "\"</h1><ul>";
             for (const auto& [doc, score] : results) {
-                html << "<li>" << doc << " (Score: " << score << ")</li>";
+                html << "<li>" << escapeHtml(doc) << " (Score: " << score
+                     << ")</li>";
             }
             html << "</ul></body></html>";
 
